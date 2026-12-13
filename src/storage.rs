@@ -377,6 +377,20 @@ impl Repository {
         Ok(())
     }
 
+    /// Deletes the entries stored before `before`, but exceptions when `keep_exceptions` is set,
+    /// a chunk at a time, and returns how many it deleted.
+    pub(crate) async fn prune(&self, before: Timestamp, keep_exceptions: bool) -> laravel::Result<u64> {
+        self.delete_entries(|query| {
+            let query = query.filter(col("created_at").lt(before));
+            if keep_exceptions {
+                query.filter(col("type").ne(EntryType::Exception.as_str()))
+            } else {
+                query
+            }
+        })
+        .await
+    }
+
     /// Deletes every entry and monitored tag.
     pub(crate) async fn clear(&self) -> laravel::Result<()> {
         self.delete_entries(|query| query).await?;

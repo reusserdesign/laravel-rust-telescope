@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use laravel::testing::prelude::*;
 use laravel_telescope::{EntryQuery, EntryType, Telescope};
-use support::{configure, migrate, one, settle, stored, wait_for};
+use support::{configure, migrate, one, settle, stored, text, wait_for};
 
 async fn hello() -> &'static str {
     tracing::error!("Something happened");
@@ -25,6 +25,28 @@ fn app(telescope: Telescope) -> Application {
             });
         })
         .create()
+}
+
+/// Telescope without the query watcher, so moving entries into the past isn't recorded.
+fn without_queries(telescope: Telescope) -> Telescope {
+    telescope.configure(|config| config.watchers.query.enabled = false)
+}
+
+/// Moves every stored entry `hours` into the past.
+async fn age(app: &Application, hours: i64) {
+    let entries = stored(app, EntryQuery::new().limit(0)).await;
+    app.scope(async move || {
+        for entry in entries {
+            let at = laravel::now().timestamp() - laravel::time::SignedDuration::from_hours(hours);
+            laravel::db::table("telescope_entries")
+                .filter(laravel::db::col("uuid").eq(entry.id.parse::<laravel::str::Uuid>().unwrap()))
+                .update(laravel::db::Values::new().set("created_at", at))
+                .await?;
+        }
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+    .unwrap();
 }
 
 #[laravel::test]
@@ -108,4 +130,59 @@ async fn after_storing_receives_each_batch() {
 
     let request = one(&app, EntryType::Request).await;
     assert_eq!(seen.lock().unwrap().clone(), [(2, request.batch_id)]);
+}
+
+#[laravel::test]
+async fn old_entries_are_pruned() {
+    let app = app(without_queries(Telescope::new()));
+    migrate(&app).await;
+    app.get("/report").await.assert_ok();
+    age(&app, 48).await;
+    app.get("/").await.assert_ok();
+
+    app.command("telescope:prune --hours=24")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("2 entries pruned.");
+
+    let left = stored(&app, EntryQuery::new().limit(0)).await;
+    let types: Vec<&str> = left.iter().map(|entry| entry.entry_type.as_str()).collect();
+    assert_eq!(types, ["request", "log"]);
+}
+
+#[laravel::test]
+async fn pruning_may_keep_exceptions() {
+    let app = app(without_queries(Telescope::new()));
+    migrate(&app).await;
+    app.get("/report").await.assert_ok();
+    age(&app, 48).await;
+
+    app.command("telescope:prune --keep-exceptions")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("1 entries pruned.");
+
+    let exception = one(&app, EntryType::Exception).await;
+    assert_eq!(text(&exception, "message"), "the cache is cold");
+    assert!(
+        stored(&app, EntryQuery::new().of_type(EntryType::Request))
+            .await
+            .is_empty()
+    );
+}
+
+#[laravel::test]
+async fn pruning_deletes_in_chunks() {
+    let app = app(without_queries(Telescope::new()).configure(|config| config.chunk = 1));
+    migrate(&app).await;
+    for _ in 0..3 {
+        app.get("/").await.assert_ok();
+    }
+    age(&app, 30).await;
+
+    app.command("telescope:prune")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("6 entries pruned.");
+    assert!(stored(&app, EntryQuery::new()).await.is_empty());
 }

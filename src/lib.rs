@@ -21,6 +21,7 @@
 //! requests and jobs, scheduled tasks, and entries with a monitored tag are stored.
 
 mod api;
+mod commands;
 mod config;
 mod dashboard;
 mod entry;
@@ -42,6 +43,7 @@ use laravel::event::Dispatcher;
 use laravel::foundation::ServiceProvider;
 use serde::Serialize;
 
+pub use self::commands::{ClearCommand, InstallCommand, ListCommand, PauseCommand, PruneCommand, ResumeCommand};
 pub use self::config::{
     CacheWatcher, ClientRequestWatcher, CommandWatcher, DumpWatcher, EventWatcher, GateWatcher, LogWatcher,
     ModelWatcher, QueryWatcher, RequestWatcher, TelescopeConfig, Watcher, Watchers,
@@ -62,9 +64,10 @@ pub const TELESCOPE_VERSION: &str = "5.29.0";
 type Configure = Arc<dyn Fn(&mut TelescopeConfig) + Send + Sync>;
 type Watch = Arc<dyn Fn(&mut Dispatcher) + Send + Sync>;
 
-/// The service provider. It reads the settings from the environment, registers the migrations,
-/// and, unless `TELESCOPE_ENABLED` is false, the log layer, middleware, listeners, reporter, and
-/// query listener that record the application's work, and the dashboard's routes.
+/// The service provider. It reads the settings from the environment, registers the migrations
+/// and the `telescope:*` commands, and, unless `TELESCOPE_ENABLED` is false, the log layer,
+/// middleware, listeners, reporter, and query listener that record the application's work, and
+/// the dashboard's routes.
 ///
 /// ```no_run
 /// use laravel_telescope::Telescope;
@@ -166,6 +169,13 @@ impl ServiceProvider for Telescope {
         let _ = app.config().section::<Handle>().0.set(Arc::clone(&core));
 
         app.migrations().add(migrations());
+        app.commands()
+            .add::<InstallCommand>()
+            .add::<PruneCommand>()
+            .add::<ClearCommand>()
+            .add::<PauseCommand>()
+            .add::<ResumeCommand>()
+            .add::<ListCommand>();
         if !settings.enabled {
             return;
         }
