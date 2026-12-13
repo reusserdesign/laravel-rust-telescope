@@ -330,8 +330,84 @@ impl Repository {
         Ok(rows.into_iter().map(|row| row.result(Vec::new(), true)).collect())
     }
 
+    /// Merges `changes` into the content of the entry with `id`.
+    pub(crate) async fn update(&self, id: &str, changes: Map<String, Value>) -> laravel::Result<()> {
+        let uuid = parse_uuid(id);
+        let Some(row) = self.select().filter(col("uuid").eq(uuid)).first::<Row>().await? else {
+            return Ok(());
+        };
+        let mut content = match serde_json::from_str(&row.content) {
+            Ok(Value::Object(content)) => content,
+            _ => Map::new(),
+        };
+        content.extend(changes);
+        let encoded = serde_json::to_string(&content).unwrap_or_else(|_| "{}".to_owned());
+        self.table(ENTRIES)
+            .filter(col("uuid").eq(uuid))
+            .update(Values::new().set("content", encoded))
+            .await?;
+        Ok(())
+    }
+
     /// The monitored tags.
     pub(crate) async fn monitoring(&self) -> laravel::Result<Vec<String>> {
         self.table(MONITORING).order_by("tag").pluck::<String>("tag").await
+    }
+
+    /// Starts monitoring `tags`.
+    pub(crate) async fn monitor(&self, tags: &[String]) -> laravel::Result<()> {
+        let rows: Vec<Values> = tags
+            .iter()
+            .map(|tag| tag.trim())
+            .filter(|tag| !tag.is_empty())
+            .map(|tag| Values::new().set("tag", tag.to_owned()))
+            .collect();
+        if !rows.is_empty() {
+            self.table(MONITORING).insert_or_ignore(rows).await?;
+        }
+        Ok(())
+    }
+
+    /// Stops monitoring `tags`.
+    pub(crate) async fn stop_monitoring(&self, tags: &[String]) -> laravel::Result<()> {
+        self.table(MONITORING)
+            .filter(col("tag").is_in(tags.to_vec()))
+            .delete()
+            .await?;
+        Ok(())
+    }
+
+    /// Deletes every entry and monitored tag.
+    pub(crate) async fn clear(&self) -> laravel::Result<()> {
+        self.delete_entries(|query| query).await?;
+        self.table(MONITORING).filter(col("tag").is_not_null()).delete().await?;
+        Ok(())
+    }
+
+    /// Deletes the entries `scope` selects, and their tags, a chunk at a time.
+    async fn delete_entries(&self, scope: impl Fn(Builder) -> Builder) -> laravel::Result<u64> {
+        let mut total = 0;
+        loop {
+            let uuids: Vec<Uuid> = scope(self.table(ENTRIES))
+                .order_by("sequence")
+                .limit(self.chunk)
+                .pluck::<Uuid>("uuid")
+                .await?;
+            if uuids.is_empty() {
+                return Ok(total);
+            }
+            self.table(TAGS)
+                .filter(col("entry_uuid").is_in(uuids.clone()))
+                .delete()
+                .await?;
+            total += self
+                .table(ENTRIES)
+                .filter(col("uuid").is_in(uuids.clone()))
+                .delete()
+                .await?;
+            if (uuids.len() as u64) < self.chunk {
+                return Ok(total);
+            }
+        }
     }
 }

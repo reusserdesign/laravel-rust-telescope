@@ -291,3 +291,15 @@ pub(crate) async fn paused() -> bool {
         .flatten()
         .unwrap_or(false)
 }
+
+/// Pauses recording for 30 days at most, or resumes it.
+pub(crate) async fn set_paused(pause: bool) -> laravel::Result<()> {
+    own(async move {
+        if pause {
+            laravel::cache::put(PAUSE_KEY, true, std::time::Duration::from_secs(30 * 24 * 60 * 60)).await
+        } else {
+            laravel::cache::forget(PAUSE_KEY).await.map(drop)
+        }
+    })
+    .await
+}

@@ -16,14 +16,18 @@
 //! });
 //! ```
 //!
-//! In the local environment every entry is stored. Elsewhere, only exceptions, failed requests and
-//! jobs, scheduled tasks, and entries with a monitored tag are stored.
+//! In the local environment anyone may open the dashboard and every entry is stored. Elsewhere,
+//! only the users [`TelescopeConfig::gate`] allows may open it, and only exceptions, failed
+//! requests and jobs, scheduled tasks, and entries with a monitored tag are stored.
 
+mod api;
 mod config;
+mod dashboard;
 mod entry;
 mod layer;
 mod recorder;
 mod request;
+mod routes;
 mod storage;
 pub mod testing;
 mod users;
@@ -44,6 +48,7 @@ pub use self::config::{
 };
 pub use self::entry::{Entry, EntryType};
 pub use self::layer::TelescopeLayer;
+pub use self::routes::routes;
 pub use self::storage::{EntryQuery, StoredEntry};
 pub use self::watchers::{dump, record_gate, record_notification};
 use crate::recorder::{Core, Handle, own};
@@ -59,7 +64,7 @@ type Watch = Arc<dyn Fn(&mut Dispatcher) + Send + Sync>;
 
 /// The service provider. It reads the settings from the environment, registers the migrations,
 /// and, unless `TELESCOPE_ENABLED` is false, the log layer, middleware, listeners, reporter, and
-/// query listener that record the application's work.
+/// query listener that record the application's work, and the dashboard's routes.
 ///
 /// ```no_run
 /// use laravel_telescope::Telescope;
@@ -73,7 +78,9 @@ type Watch = Arc<dyn Fn(&mut Dispatcher) + Send + Sync>;
 ///
 /// let telescope = Telescope::new()
 ///     .users::<User>()
-///     .configure(|config| config.watchers.query.slow = std::time::Duration::from_millis(50));
+///     .configure(|config| {
+///         config.gate(|user: &User| user.email == "taylor@laravel.com");
+///     });
 /// ```
 #[derive(Clone, Default)]
 pub struct Telescope {
@@ -163,6 +170,10 @@ impl ServiceProvider for Telescope {
             return;
         }
 
+        if !settings.ignore_routes {
+            let routes_settings = settings.clone();
+            app.routing().web(move |route| routes(route, &routes_settings));
+        }
         app.logging().layer(TelescopeLayer::new());
         let middleware = app.middleware();
         middleware.prepend(request::Requests {

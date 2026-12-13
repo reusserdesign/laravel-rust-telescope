@@ -220,6 +220,28 @@ async fn events_gates_notifications_dumps_mail_and_outgoing_requests_are_recorde
 }
 
 #[laravel::test]
+async fn dumps_are_dropped_unless_the_dumps_screen_is_open() {
+    let app = app(Telescope::new()).create();
+    migrate(&app).await;
+
+    app.scope(async || laravel_telescope::dump("unseen")).await;
+    settle().await;
+    assert!(
+        stored(&app, EntryQuery::new().of_type(EntryType::Dump))
+            .await
+            .is_empty()
+    );
+
+    app.post("/telescope/telescope-api/dumps")
+        .json(json!({}))
+        .await
+        .assert_ok();
+    app.scope(async || laravel_telescope::dump("seen")).await;
+    let dump = one(&app, EntryType::Dump).await;
+    assert!(text(&dump, "dump").contains("seen"));
+}
+
+#[laravel::test]
 async fn model_changes_are_recorded_for_watched_models() {
     let app = app(Telescope::new().watch_model::<User>()).create();
     migrate(&app).await;

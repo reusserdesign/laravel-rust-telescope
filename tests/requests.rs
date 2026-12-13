@@ -181,7 +181,7 @@ async fn redirects_views_and_redis_commands_are_recorded() {
 }
 
 #[laravel::test]
-async fn ignored_paths_and_methods_are_not_recorded() {
+async fn ignored_paths_methods_and_the_dashboard_are_not_recorded() {
     let app = routes(configure(Telescope::new().configure(|config| {
         config.ignore_paths.push("health".to_owned());
         config.watchers.request.ignore_http_methods.push("post".to_owned());
@@ -191,6 +191,11 @@ async fn ignored_paths_and_methods_are_not_recorded() {
 
     app.get("/health").await.assert_ok();
     app.post("/api/orders").json(json!({})).await.assert_ok();
+    app.get("/telescope").await.assert_ok();
+    app.post("/telescope/telescope-api/requests")
+        .json(json!({}))
+        .await
+        .assert_ok();
     settle().await;
 
     assert!(stored(&app, EntryQuery::new()).await.is_empty());

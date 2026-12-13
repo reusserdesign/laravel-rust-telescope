@@ -7,10 +7,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use laravel::config::Env;
+use laravel::http::Request;
 
 use crate::entry::{Entry, EntryType};
 
 pub(crate) type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+type Authorizer = Arc<dyn for<'a> Fn(&'a Request) -> BoxFuture<'a, bool> + Send + Sync>;
 type Filter = Arc<dyn Fn(&Entry) -> bool + Send + Sync>;
 type BatchFilter = Arc<dyn Fn(&[Entry]) -> bool + Send + Sync>;
 type Tagger = Arc<dyn Fn(&Entry) -> Vec<String> + Send + Sync>;
@@ -72,6 +74,7 @@ pub struct TelescopeConfig {
     pub hidden_response_parameters: Vec<String>,
     /// Shows the dashboard in its dark theme, as `Telescope::night()` does.
     pub night: bool,
+    pub(crate) authorize: Option<Authorizer>,
     pub(crate) filter: Option<Filter>,
     pub(crate) filter_batch: Option<BatchFilter>,
     pub(crate) tag: Option<Tagger>,
@@ -178,11 +181,50 @@ impl TelescopeConfig {
             hidden_request_parameters: parameters,
             hidden_response_parameters: Vec::new(),
             night: false,
+            authorize: None,
             filter: None,
             filter_batch: None,
             tag: None,
             after_storing: None,
         }
+    }
+
+    /// Decides who may open the dashboard outside the local environment from their user of type
+    /// `U`, as the `viewTelescope` gate does. Without it, only the local environment may.
+    ///
+    /// ```no_run
+    /// # #[derive(Clone)] struct User { id: i64, email: String }
+    /// # impl laravel::auth::Authenticatable for User {
+    /// #     type Id = i64;
+    /// #     fn auth_id(&self) -> i64 { self.id }
+    /// #     fn auth_password(&self) -> Option<&laravel::hash::PasswordHash> { None }
+    /// #     fn remember_token(&self) -> Option<&str> { None }
+    /// # }
+    /// laravel_telescope::Telescope::new().configure(|config| {
+    ///     config.gate(|user: &User| user.email == "taylor@laravel.com");
+    /// });
+    /// ```
+    pub fn gate<U, F>(&mut self, gate: F) -> &mut Self
+    where
+        U: laravel::auth::Authenticatable,
+        F: Fn(&U) -> bool + Send + Sync + 'static,
+    {
+        let gate = Arc::new(gate);
+        self.authorize = Some(Arc::new(move |request: &Request| {
+            let gate = Arc::clone(&gate);
+            Box::pin(async move { matches!(request.user::<U>().await, Ok(Some(user)) if gate(&user)) })
+        }));
+        self
+    }
+
+    /// Decides from the request who may open the dashboard outside the local environment, for
+    /// checks that need more than the user.
+    pub fn authorize<F>(&mut self, authorize: F) -> &mut Self
+    where
+        F: for<'a> Fn(&'a Request) -> BoxFuture<'a, bool> + Send + Sync + 'static,
+    {
+        self.authorize = Some(Arc::new(authorize));
+        self
     }
 
     /// Decides which entries are stored, as `Telescope::filter()` does. Without it, every entry
