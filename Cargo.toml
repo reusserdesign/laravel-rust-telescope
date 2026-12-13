@@ -14,3 +14,34 @@ exclude = ["/.github"]
 [lib]
 name = "laravel_telescope"
 path = "src/lib.rs"
+
+[features]
+default = []
+# A database driver, for building the crate on its own, as `cargo publish` and docs.rs do.
+# Applications don't need one: their own driver feature applies.
+sqlite = ["laravel-rust/database-sqlite"]
+postgres = ["laravel-rust/database-postgres"]
+mysql = ["laravel-rust/database-mysql"]
+
+[package.metadata.docs.rs]
+features = ["sqlite"]
+
+[dependencies]
+laravel-rust = { version = "0.3.0", default-features = false, features = ["database"] }
+bytes = "1"
+http = "1"
+http-body = "1"
+md-5 = "0.10"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt", "sync"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+laravel-rust-telescope = { path = ".", features = ["sqlite"] }
+laravel-rust = { version = "0.3.0", default-features = false, features = ["database-sqlite"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
