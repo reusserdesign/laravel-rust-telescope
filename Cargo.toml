@@ -1,0 +1,16 @@
+[package]
+name = "laravel-rust-telescope"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+description = "A debug assistant for Laravel for Rust, after Laravel Telescope: requests, commands, jobs, scheduled tasks, exceptions, logs, queries, models, events, mail, cache, Redis, views, and outgoing requests in Telescope's dashboard."
+license = "MIT"
+repository = "https://github.com/reusserdesign/laravel-rust-telescope"
+readme = "README.md"
+keywords = ["laravel", "telescope", "debugging", "profiling", "dashboard"]
+categories = ["web-programming", "development-tools::debugging", "development-tools::profiling"]
+exclude = ["/.github"]
+
+[lib]
+name = "laravel_telescope"
+path = "src/lib.rs"
