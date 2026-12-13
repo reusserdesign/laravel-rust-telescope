@@ -6,7 +6,13 @@ use laravel::http::client;
 use laravel::queue::{Queueable, job};
 use laravel::testing::prelude::*;
 use laravel_telescope::{EntryQuery, EntryType, Telescope};
-use support::{configure, json, migrate, one, settle, stored, text, wait_for};
+use serde::Serialize;
+use support::{User, configure, json, migrate, one, settle, stored, taylor, text, wait_for};
+
+#[derive(Debug, Serialize)]
+pub struct OrderShipped {
+    pub order: i64,
+}
 
 #[derive(Queueable)]
 pub struct SendInvoice {
@@ -87,7 +93,13 @@ impl laravel::mail::Mailable for Welcome {
     }
 }
 
+struct InvoicePaid;
+
 async fn everything() -> laravel::Result<&'static str> {
+    laravel::event::dispatch(OrderShipped { order: 42 }).await?;
+    laravel_telescope::record_gate("update-order", false, [42]);
+    laravel_telescope::record_notification::<InvoicePaid>("app::models::User:1", "mail", false);
+    laravel_telescope::dump(&vec!["a", "<b>"]);
     client::get("https://api.example.com/rates?currency=eur").await?;
     laravel::mail::to("taylor@example.com").send(Welcome).await?;
     Ok("done")
@@ -160,13 +172,32 @@ async fn exceptions_count_their_occurrences() {
 }
 
 #[laravel::test]
-async fn mail_and_outgoing_requests_are_recorded() {
-    let app = app(Telescope::new()).create();
+async fn events_gates_notifications_dumps_mail_and_outgoing_requests_are_recorded() {
+    let app = app(Telescope::new()
+        .watch_event::<OrderShipped>()
+        .configure(|config| config.watchers.dump.always = true))
+    .create();
     migrate(&app).await;
     let http = app.scope(async || client::fake().with("api.example.com/*", 201)).await;
 
     app.get("/everything").await.assert_ok();
     app.scope(async || http.assert_sent_count(1)).await;
+
+    let event = one(&app, EntryType::Event).await;
+    assert!(text(&event, "name").ends_with("OrderShipped"), "{event:?}");
+    assert_eq!(event.content["payload"], json!({ "order": 42 }));
+
+    let gate = one(&app, EntryType::Gate).await;
+    assert_eq!(text(&gate, "ability"), "update-order");
+    assert_eq!(text(&gate, "result"), "denied");
+    assert_eq!(gate.content["arguments"], json!([42]));
+
+    let notification = one(&app, EntryType::Notification).await;
+    assert!(text(&notification, "notification").ends_with("InvoicePaid"));
+    assert_eq!(text(&notification, "channel"), "mail");
+
+    let dump = one(&app, EntryType::Dump).await;
+    assert!(text(&dump, "dump").contains("&lt;b&gt;"), "{dump:?}");
 
     let outgoing = one(&app, EntryType::ClientRequest).await;
     assert_eq!(text(&outgoing, "method"), "GET");
@@ -186,6 +217,33 @@ async fn mail_and_outgoing_requests_are_recorded() {
     assert!(text(&mail, "raw").contains("Subject: Welcome aboard"));
     let to_taylor = stored(&app, EntryQuery::new().tag("taylor@example.com")).await;
     assert_eq!(to_taylor.len(), 1);
+}
+
+#[laravel::test]
+async fn model_changes_are_recorded_for_watched_models() {
+    let app = app(Telescope::new().watch_model::<User>()).create();
+    migrate(&app).await;
+
+    let user = taylor(&app).await;
+    app.scope(async || {
+        let mut user = user.clone();
+        laravel::model::update!(user { name: "Taylor Otwell" }).await?;
+        user.delete().await
+    })
+    .await
+    .unwrap();
+
+    let models = wait_for(&app, EntryType::Model, 3).await;
+    let actions: Vec<String> = models.iter().rev().map(|entry| text(entry, "action")).collect();
+    assert_eq!(actions, ["created", "updated", "deleted"]);
+    let updated = &models[1];
+    assert_eq!(
+        text(updated, "model"),
+        format!("{}:{}", std::any::type_name::<User>(), user.id)
+    );
+    assert_eq!(updated.content["changes"]["name"], "Taylor Otwell");
+    let tagged = stored(&app, EntryQuery::new().tag(text(updated, "model"))).await;
+    assert_eq!(tagged.len(), 3);
 }
 
 #[laravel::test]

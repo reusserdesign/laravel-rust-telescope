@@ -1,15 +1,22 @@
 //! The watchers that record from the framework's events, its error reporter, and its query
-//! listener.
+//! listener, and the helpers that record what Laravel for Rust has no event for.
 
 pub(crate) mod exceptions;
 pub(crate) mod mail;
+pub(crate) mod models;
+
+use std::any::type_name;
+use std::fmt::Debug;
+use std::panic::Location;
 
 use laravel::event::Event;
 use laravel::queue::events::{JobFailed, JobOutcome, JobProcessed};
 use laravel::schedule::TaskResult;
 use laravel::schedule::events::{ScheduledTaskFailed, ScheduledTaskFinished};
+use serde::Serialize;
 use serde_json::{Value, json};
 
+use crate::config::matches_any;
 use crate::entry::{Entry, EntryType, content, md5};
 use crate::layer::current_batch;
 use crate::recorder::{Core, Source, is_own, record, store};
@@ -188,6 +195,102 @@ fn short_type_name(name: &str) -> String {
     }
     short.push_str(&segment);
     short
+}
+
+/// Records an event of a type [`Telescope::watch_event`](crate::Telescope::watch_event) names,
+/// as the event watcher does.
+pub(crate) async fn event<E: Serialize + Send + Sync + 'static>(event: Event<E>) {
+    if is_own() {
+        return;
+    }
+    let Some(core) = Core::current() else {
+        return;
+    };
+    let name = type_name::<E>();
+    if matches_any(&core.config.watchers.event.ignore, name) {
+        return;
+    }
+    let payload = serde_json::to_value(&*event).unwrap_or(Value::Null);
+    record(Entry::new(
+        EntryType::Event,
+        content! {
+            "name" => name,
+            "payload" => payload,
+            "listeners" => Value::Array(Vec::new()),
+            "broadcast" => false,
+        },
+    ));
+}
+
+/// Records an authorization check, as laravel/telescope's gate watcher records each check of the
+/// gate. Laravel for Rust's policies have no hook to watch, so call it where the application
+/// checks an ability:
+///
+/// ```no_run
+/// # async fn example(user: &(), allowed: bool) {
+/// laravel_telescope::record_gate("update-post", allowed, [42]);
+/// # }
+/// ```
+#[track_caller]
+pub fn record_gate(ability: &str, allowed: bool, arguments: impl Serialize) {
+    let location = Location::caller();
+    if Core::current().is_some_and(|core| core.config.watchers.gate.ignore_abilities.iter().any(|a| a == ability)) {
+        return;
+    }
+    let arguments = match serde_json::to_value(arguments).unwrap_or(Value::Null) {
+        Value::Array(arguments) => Value::Array(arguments),
+        Value::Null => Value::Array(Vec::new()),
+        argument => Value::Array(vec![argument]),
+    };
+    record(Entry::new(
+        EntryType::Gate,
+        content! {
+            "ability" => ability,
+            "result" => if allowed { "allowed" } else { "denied" },
+            "arguments" => arguments,
+            "file" => exceptions::relative_path(location.file()),
+            "line" => location.line(),
+        },
+    ));
+}
+
+/// Records a value on the dashboard's dumps screen, as `dump()` does while that screen is open.
+/// Dumps are stored only while the screen is open, unless the dump watcher's `always` is set.
+///
+/// ```no_run
+/// # let order = 42;
+/// laravel_telescope::dump(&order);
+/// ```
+pub fn dump<T: Debug + ?Sized>(value: &T) {
+    let text = format!("{value:#?}");
+    record(Entry::new(
+        EntryType::Dump,
+        content! { "dump" => format!("<pre class=\"sf-dump\">{}</pre>", escape_html(&text)) },
+    ));
+}
+
+/// Records a notification sent to `notifiable` through `channel`, as the notification watcher
+/// records `NotificationSent`. Laravel for Rust sends notifications without an event, so call it
+/// where the application sends one. Emails a notification sends show under Mail too.
+///
+/// ```no_run
+/// # struct InvoicePaid;
+/// laravel_telescope::record_notification::<InvoicePaid>("app::models::User:1", "mail", false);
+/// ```
+pub fn record_notification<N: ?Sized>(notifiable: impl std::fmt::Display, channel: &str, queued: bool) {
+    let notifiable = notifiable.to_string();
+    let mut entry = Entry::new(
+        EntryType::Notification,
+        content! {
+            "notification" => type_name::<N>(),
+            "queued" => queued,
+            "notifiable" => notifiable,
+            "channel" => channel,
+            "response" => Value::Null,
+        },
+    );
+    entry.add_tags([notifiable]);
+    record(entry);
 }
 
 pub(crate) fn escape_html(text: &str) -> String {

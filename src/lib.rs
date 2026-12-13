@@ -34,6 +34,7 @@ use std::sync::Arc;
 use laravel::config::Env;
 use laravel::config::app::Environment;
 use laravel::container::{Container, Registrar};
+use laravel::event::Dispatcher;
 use laravel::foundation::ServiceProvider;
 use serde::Serialize;
 
@@ -44,6 +45,7 @@ pub use self::config::{
 pub use self::entry::{Entry, EntryType};
 pub use self::layer::TelescopeLayer;
 pub use self::storage::{EntryQuery, StoredEntry};
+pub use self::watchers::{dump, record_gate, record_notification};
 use crate::recorder::{Core, Handle, own};
 use crate::users::{Users, UsersOf};
 
@@ -53,6 +55,7 @@ laravel::db::migrations!(fn migrations = "database/migrations");
 pub const TELESCOPE_VERSION: &str = "5.29.0";
 
 type Configure = Arc<dyn Fn(&mut TelescopeConfig) + Send + Sync>;
+type Watch = Arc<dyn Fn(&mut Dispatcher) + Send + Sync>;
 
 /// The service provider. It reads the settings from the environment, registers the migrations,
 /// and, unless `TELESCOPE_ENABLED` is false, the log layer, middleware, listeners, reporter, and
@@ -75,6 +78,7 @@ type Configure = Arc<dyn Fn(&mut TelescopeConfig) + Send + Sync>;
 #[derive(Clone, Default)]
 pub struct Telescope {
     configure: Vec<Configure>,
+    watch: Vec<Watch>,
     users: Option<Arc<dyn Users>>,
 }
 
@@ -82,6 +86,7 @@ impl std::fmt::Debug for Telescope {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Telescope")
             .field("configure", &self.configure.len())
+            .field("watch", &self.watch.len())
             .field("users", &self.users.is_some())
             .finish()
     }
@@ -110,6 +115,29 @@ impl Telescope {
         U: laravel::auth::Authenticatable + Serialize,
     {
         self.users = Some(Arc::new(UsersOf::<U>::new()));
+        self
+    }
+
+    /// Records each event of type `E` the application dispatches. Laravel for Rust has no
+    /// listener of every event, so the event watcher records the types named here.
+    #[must_use]
+    pub fn watch_event<E: Serialize + Send + Sync + 'static>(mut self) -> Self {
+        self.watch.push(Arc::new(|events: &mut Dispatcher| {
+            events.listen(watchers::event::<E>);
+        }));
+        self
+    }
+
+    /// Records each creation, update, and deletion of model `M`. Laravel for Rust's model events
+    /// are dispatched per model type, so the model watcher records the models named here.
+    #[must_use]
+    pub fn watch_model<M: laravel::model::Model>(mut self) -> Self {
+        self.watch.push(Arc::new(|events: &mut Dispatcher| {
+            events
+                .listen(watchers::models::created::<M>)
+                .listen(watchers::models::updated::<M>)
+                .listen(watchers::models::deleted::<M>);
+        }));
         self
     }
 }
@@ -156,6 +184,9 @@ impl ServiceProvider for Telescope {
             .listen(watchers::job_failed)
             .listen(watchers::task_finished)
             .listen(watchers::task_failed);
+        for watch in &self.watch {
+            watch(events);
+        }
         app.errors().report_all(watchers::exceptions::report);
     }
 
