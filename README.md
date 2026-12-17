@@ -11,7 +11,7 @@ The tables, routes, JSON API, commands, and dashboard are laravel/telescope's. T
 laravel-rust-telescope = "0.3"
 ```
 
-The crate imports as `laravel_telescope`. It needs `laravel-rust` 0.3, with a database, and Rust 1.99.
+The crate imports as `laravel_telescope`. It needs `laravel-rust` 0.4, with a database, and Rust 1.99.
 
 Register the service provider in `src/app.rs`:
 
