@@ -196,8 +196,11 @@ impl Repository {
                     .set("created_at", entry.recorded_at)
             })
             .collect();
+        // Laravel runs a write once more when the connection drops during it, even if the
+        // database already committed it. Entries have unique UUIDs, so ignoring the rows that
+        // already exist keeps that retry from failing the batch and losing its tags.
         for chunk in rows.chunks(self.chunk()) {
-            self.table(ENTRIES).insert(chunk.to_vec()).await?;
+            self.table(ENTRIES).insert_or_ignore(chunk.to_vec()).await?;
         }
 
         let tags: Vec<Values> = entries
