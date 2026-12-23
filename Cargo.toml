@@ -1,6 +1,6 @@
 [package]
 name = "laravel-rust-telescope"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.99"
 description = "A debug assistant for Laravel for Rust, after Laravel Telescope: requests, commands, jobs, scheduled tasks, exceptions, logs, queries, models, events, mail, cache, Redis, views, and outgoing requests in Telescope's dashboard."

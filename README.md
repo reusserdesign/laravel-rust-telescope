@@ -8,7 +8,7 @@ The tables, routes, JSON API, commands, and dashboard are laravel/telescope's. T
 
 ```toml
 [dependencies]
-laravel-rust-telescope = "0.4"
+laravel-rust-telescope = "0.5"
 ```
 
 The crate imports as `laravel_telescope`. It needs `laravel-rust` 0.5, with a database, and Rust 1.99.
